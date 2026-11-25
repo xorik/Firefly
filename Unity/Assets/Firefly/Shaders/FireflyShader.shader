@@ -19,7 +19,7 @@ Shader "Firefly/Firefly"
 
 	SubShader
 	{
-		Tags { "Queue"="Transparent" "RenderType" = "Transparent" "IgnoreProjector" = "True" }
+		Tags { "Queue"="Transparent" "RenderType" = "Transparent" "IgnoreProjector" = "True" "FireflyGS" = "Native" }
 		LOD 100
 
 		HLSLINCLUDE
@@ -82,6 +82,78 @@ Shader "Firefly/Firefly"
 
 			#pragma vertex gs_vert
 			#pragma geometry gs_geom
+			#pragma fragment gs_frag
+			
+			#include "EffectPasses/BowshockPass.cginc"
+			
+			ENDHLSL
+		}
+	}
+
+	// Fallback for APIs without geometry shaders (Metal): same passes, GS run in the vertex shader.
+	// The plugin checks the "FireflyGS" tag of the active subshader and draws passes 1-2 with DrawProcedural.
+	SubShader
+	{
+		Tags { "Queue"="Transparent" "RenderType" = "Transparent" "IgnoreProjector" = "True" "FireflyGS" = "Emulated" }
+		LOD 100
+
+		// (the HLSLINCLUDE block of the first subshader applies to every program after it in this file)
+
+		Pass
+		{
+			Name "Glow Pass"
+
+			ZWrite Off
+			Cull Off
+			Blend SrcAlpha OneMinusSrcAlpha
+			
+			HLSLPROGRAM
+
+			#pragma vertex vert
+			#pragma fragment frag
+
+			#include "EffectPasses/GlowPass.cginc"
+
+			ENDHLSL
+		}
+		
+		Pass
+		{
+			Name "Effects Pass"
+
+			ZWrite Off
+			ZTest LEqual
+			Blend SrcAlpha One
+			Cull Off
+			
+			HLSLPROGRAM
+			
+			// no geometry stage: vertex shader emulation, drawn with DrawProcedural (see GSEmulation.cginc)
+			#pragma target 4.5
+			#define FF_GS_EMULATION
+			#pragma vertex ff_vert
+			#pragma fragment gs_frag
+
+			#include "EffectPasses/MainPass.cginc"
+			
+			ENDHLSL
+		}
+		
+		Pass
+		{
+			Name "Bowshock Pass"
+			
+			ZWrite Off
+			Cull Off
+			Blend SrcAlpha One
+			ZTest LEqual
+			
+			HLSLPROGRAM
+			
+			// no geometry stage: vertex shader emulation, drawn with DrawProcedural (see GSEmulation.cginc)
+			#pragma target 4.5
+			#define FF_GS_EMULATION
+			#pragma vertex ff_vert
 			#pragma fragment gs_frag
 			
 			#include "EffectPasses/BowshockPass.cginc"

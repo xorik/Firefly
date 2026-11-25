@@ -33,6 +33,8 @@ struct GS_DATA
 	float3 positionWS : TEXCOORD1;
 };
 			
+#include "GSEmulation.cginc"
+
 // Creates a vertex instance that can be added to a triangle stream
 GS_DATA CreateVertex(float3 pos, half4 color, half a) 
 {
@@ -73,8 +75,7 @@ GS_INPUT gs_vert(VS_INPUT IN)
 	return OUT;
 }
 
-[maxvertexcount(9)]
-void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStream)
+FF_GS_SIGNATURE(9)
 {
 	if (_EntryStrength < 1000 || _DisableBowshock > 0) return;
 				
@@ -139,10 +140,10 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 			float alpha = 0.85 * fresnel * scaledEntrySpeed * (1 - softFresnel);
 					
 			// add vertex
-			triStream.Append(CreateVertex(vertex[i].position + offset, _ShockwaveColor * velDotInv[i] + fresnel * 0.6, alpha));
+			FF_APPEND(CreateVertex(vertex[i].position + offset, _ShockwaveColor * velDotInv[i] + fresnel * 0.6, alpha));
 		}
 					
-		triStream.RestartStrip();
+		FF_RESTART();
 	}
 				
 	// Scale
@@ -156,6 +157,9 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 	middleLength = abs(middleLength);
 	middleSideLength = abs(middleSideLength);
 	effectSideLength = abs(effectSideLength);
+
+	// fixed slot layout for the GS emulation: bowl = slots 0..2 (even if skipped), trail segment = slots 3..8
+	FF_SKIP_TO(3);
 
 	// Iterate through every vertex
 	for (uint i = 0; i < 2; i++)
@@ -209,17 +213,17 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 			float3 vertex_t1 = vertex[j].position - offset_j + trailOffset + endSide + effectLength[j] * vertex[j].normalOS - vertex[j].velocityOS * effectSideLength[j];
 						
 			// add the vertices to the tri strip
-			triStream.Append(CreateVertex(vertex_b0, _ShockwaveColor, alpha));
-			triStream.Append(CreateVertex(vertex_b1, _ShockwaveColor, alpha));
+			FF_APPEND(CreateVertex(vertex_b0, _ShockwaveColor, alpha));
+			FF_APPEND(CreateVertex(vertex_b1, _ShockwaveColor, alpha));
 						
-			triStream.Append(CreateVertex(vertex_m0, _ShockwaveColor, middleAlpha));
-			triStream.Append(CreateVertex(vertex_m1, _ShockwaveColor, middleAlpha));
+			FF_APPEND(CreateVertex(vertex_m0, _ShockwaveColor, middleAlpha));
+			FF_APPEND(CreateVertex(vertex_m1, _ShockwaveColor, middleAlpha));
 						
-			triStream.Append(CreateVertex(vertex_t0, _ShockwaveColor, 0));
-			triStream.Append(CreateVertex(vertex_t1, _ShockwaveColor, 0));
+			FF_APPEND(CreateVertex(vertex_t0, _ShockwaveColor, 0));
+			FF_APPEND(CreateVertex(vertex_t1, _ShockwaveColor, 0));
 						
 			// Restart the strip
-			triStream.RestartStrip();
+			FF_RESTART();
 
 			// bowl (3) + one trail segment (6) = [maxvertexcount(9)]; more emits are undefined behaviour
 			// (dropped on Windows, garbage triangles under D3DMetal GS emulation, issue #16)
@@ -238,3 +242,13 @@ half4 gs_frag(GS_DATA IN) : SV_Target
 				
 	return c;
 }
+
+// GS emulation: bowl triangle (slots 0..2) + one trail strip of 6 (slots 3..8, 4 triangles) = 15 indices per source triangle
+#define FF_INDICES_PER_TRI 15
+uint FFSlot(uint k)
+{
+	if (k < 3) return k;
+	uint j = k - 3;
+	return 3 + j / 3 + (j % 3);
+}
+#include "GSEmulationVert.cginc"

@@ -61,6 +61,8 @@ struct GS_DATA
 	float4 airstreamNDC : TEXCOORD8;
 };
 
+#include "GSEmulation.cginc"
+
 // Creates a vertex instance that can be added to a triangle stream
 GS_DATA CreateVertex(float3 pos, float layer, float4 airstreamNDC, float trailPosX, float trailPosY, half4 color, half a) 
 {
@@ -110,8 +112,7 @@ GS_INPUT gs_vert(VS_INPUT IN)
 	return OUT;
 }
 
-[maxvertexcount(12)]
-void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStream)
+FF_GS_SIGNATURE(12)
 {
 	// don't draw anything if the speed is low enough
 	if (_EntryStrength < 50) return;
@@ -156,7 +157,7 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 		float velDot = velDots[i];
 					
 		// DEBUG
-		//triStream.Append(CreateVertex(vertex[i].position, 0, vertex[i].airstreamNDC, 0, 0, 1, 1));
+		//FF_APPEND(CreateVertex(vertex[i].position, 0, vertex[i].airstreamNDC, 0, 0, 1, 1));
 		// DEBUG
 
 		// Only proceed if the vertex isnt occluded and it's at a high enough angle, creating a rim from which the plasma trail is created
@@ -270,17 +271,17 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 			float discardSegment = (depth < 0.9) ? 2.0 : 0.0;
 
 			// add the vertices to the trianglestrip
-			triStream.Append(CreateVertex(vertex_b0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 0, col, alpha));
-			triStream.Append(CreateVertex(vertex_b1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 0, col, alpha));
+			FF_APPEND(CreateVertex(vertex_b0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 0, col, alpha));
+			FF_APPEND(CreateVertex(vertex_b1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 0, col, alpha));
 						
-			triStream.Append(CreateVertex(vertex_m0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 0.5, middleCol, alpha));
-			triStream.Append(CreateVertex(vertex_m1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 0.5, middleCol, alpha));
+			FF_APPEND(CreateVertex(vertex_m0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 0.5, middleCol, alpha));
+			FF_APPEND(CreateVertex(vertex_m1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 0.5, middleCol, alpha));
 						
-			triStream.Append(CreateVertex(vertex_t0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 1, endCol, 0));
-			triStream.Append(CreateVertex(vertex_t1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 1, endCol, 0));
+			FF_APPEND(CreateVertex(vertex_t0, 0 - discardSegment, vertex[i].airstreamNDC, 0, 1, endCol, 0));
+			FF_APPEND(CreateVertex(vertex_t1, 0 - discardSegment, vertex[j].airstreamNDC, 1, 1, endCol, 0));
 
 			// restart the trianglestrip, to allow for the next segment
-			triStream.RestartStrip();
+			FF_RESTART();
 			
 			// 
 			// SECOND LAYER (WRAP)
@@ -335,17 +336,17 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 
 			// add the set of vertices to the tri strip
 			// NOTE: the discard variable gets subtracted from the layer, to let the frag shader know if it should clip
-			triStream.Append(CreateVertex(vertex_b0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 0, col, alpha));
-			triStream.Append(CreateVertex(vertex_b1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 0, col, alpha));
+			FF_APPEND(CreateVertex(vertex_b0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 0, col, alpha));
+			FF_APPEND(CreateVertex(vertex_b1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 0, col, alpha));
 						
-			triStream.Append(CreateVertex(vertex_m0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 0.5, middleCol, alpha));
-			triStream.Append(CreateVertex(vertex_m1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 0.5, middleCol, alpha));
+			FF_APPEND(CreateVertex(vertex_m0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 0.5, middleCol, alpha));
+			FF_APPEND(CreateVertex(vertex_m1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 0.5, middleCol, alpha));
 						
-			triStream.Append(CreateVertex(vertex_t0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 1, endCol, 0));
-			triStream.Append(CreateVertex(vertex_t1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 1, endCol, 0));
+			FF_APPEND(CreateVertex(vertex_t0, 1 - discardWrap, vertex[i].airstreamNDC, 0, 1, endCol, 0));
+			FF_APPEND(CreateVertex(vertex_t1, 1 - discardWrap, vertex[j].airstreamNDC, 1, 1, endCol, 0));
 						
 			// restart the strip again
-			triStream.RestartStrip();
+			FF_RESTART();
 
 			// Both strips of this rim vertex used up all of [maxvertexcount(12)].
 			// Emitting more is undefined behaviour: D3D11 drivers silently drop the extra vertices (D3D11.3 spec 13.3),
@@ -357,7 +358,7 @@ void gs_geom(triangle GS_INPUT vertex[3], inout TriangleStream<GS_DATA> triStrea
 	}
 
 	// DEBUG	
-	//triStream.RestartStrip();
+	//FF_RESTART();
 	// DEBUG
 }
 
@@ -420,3 +421,13 @@ half4 gs_frag(GS_DATA IN) : SV_Target
 
 	return c;
 }
+
+// GS emulation: 2 strips of 6 vertices (trail + wrap layer) = 8 triangles = 24 indices per source triangle
+#define FF_INDICES_PER_TRI 24
+uint FFSlot(uint k)
+{
+	uint strip = k / 12;
+	uint j = k - strip * 12;
+	return strip * 6 + j / 3 + (j % 3);  // strip triangle t uses strip vertices t, t+1, t+2
+}
+#include "GSEmulationVert.cginc"

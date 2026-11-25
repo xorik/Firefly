@@ -93,6 +93,16 @@ namespace Firefly
 	/// </summary>
 	public class AtmoFxModule : VesselModule, IFireflyModule
 	{
+		struct EnvelopeDraw
+		{
+			public FxEnvelopeModel envelope;
+			public BodyColors colors;
+			public float randomnessFactor;
+			public int emulated;  // index into gsEmulation, -1 = not emulated
+		}
+		readonly List<EnvelopeDraw> envelopeDraws = new List<EnvelopeDraw>();
+		readonly GsEmulation gsEmulation = new GsEmulation();
+
 		public AtmoFxVessel fxVessel;
 		public bool isLoaded = false;
 
@@ -286,13 +296,17 @@ namespace Firefly
 			Logging.Log("Cleared commandbuffer");
 			Logging.Log($"Envelope model count: {fxVessel.fxEnvelope.Count}. Can start populating the commandbuffer.");
 
+			// No geometry shader stage (Metal): the shader's fallback subshader runs the GS in the vertex shader,
+			// drawn with DrawProcedural from mesh buffers. The draw matrices are baked into the command buffer,
+			// so it gets re-recorded every frame (RecordCommandBuffer from LateUpdate).
+			gsEmulation.Release();
+			gsEmulation.enabled = GsEmulation.IsEmulated(fxVessel.material);
+			Logging.Log(gsEmulation.enabled ? "Geometry shaders unavailable, using the vertex shader emulation" : "Using geometry shaders");
+
+			envelopeDraws.Clear();
 			for (int i = 0; i < fxVessel.fxEnvelope.Count; i++)
 			{
 				FxEnvelopeModel envelope = fxVessel.fxEnvelope[i];
-
-				// set model values
-				fxVessel.commandBuffer.SetGlobalVector("_ModelScale", envelope.modelScale);
-				fxVessel.commandBuffer.SetGlobalVector("_EnvelopeScaleFactor", envelope.envelopeScaleFactor);
 
 				// part overrides
 				BodyColors colors = new BodyColors(GetCurrentConfig().colors);  // create the original colors
@@ -316,9 +330,42 @@ namespace Firefly
 					Logging.Log("Potatoroid - setting the randomness factor to 1");
 					randomnessFactor = 1f;
 				}
-				fxVessel.commandBuffer.SetGlobalVector("_RandomnessFactor", Vector2.one * randomnessFactor);
+
+				envelopeDraws.Add(new EnvelopeDraw
+				{
+					envelope = envelope,
+					colors = colors,
+					randomnessFactor = randomnessFactor,
+					emulated = gsEmulation.enabled ? gsEmulation.Add(envelope.renderer) : -1
+				});
+			}
+
+			RecordCommandBuffer();
+
+			Logging.Log("Commandbuffer populated.");
+		}
+
+		/// <summary>
+		/// Records the draw commands of all envelopes into the command buffer
+		/// </summary>
+		public void RecordCommandBuffer()
+		{
+			if (fxVessel == null || fxVessel.commandBuffer == null) return;
+			fxVessel.commandBuffer.Clear();
+
+			for (int i = 0; i < envelopeDraws.Count; i++)
+			{
+				EnvelopeDraw d = envelopeDraws[i];
+				FxEnvelopeModel envelope = d.envelope;
+				if (envelope.renderer == null) continue;
+
+				// set model values
+				fxVessel.commandBuffer.SetGlobalVector("_ModelScale", envelope.modelScale);
+				fxVessel.commandBuffer.SetGlobalVector("_EnvelopeScaleFactor", envelope.envelopeScaleFactor);
+				fxVessel.commandBuffer.SetGlobalVector("_RandomnessFactor", Vector2.one * d.randomnessFactor);
 
 				// add commands to set the color properties
+				BodyColors colors = d.colors;
 				fxVessel.commandBuffer.SetGlobalColor("_GlowColor", colors["glow"]);
 				fxVessel.commandBuffer.SetGlobalColor("_HotGlowColor", colors["glow_hot"]);
 
@@ -333,10 +380,16 @@ namespace Firefly
 				fxVessel.commandBuffer.SetGlobalColor("_ShockwaveColor", colors["shockwave"]);
 
 				// draw the mesh
-				fxVessel.commandBuffer.DrawRenderer(envelope.renderer, fxVessel.material);
+				if (!gsEmulation.enabled)
+				{
+					fxVessel.commandBuffer.DrawRenderer(envelope.renderer, fxVessel.material);
+				}
+				else
+				{
+					fxVessel.commandBuffer.DrawRenderer(envelope.renderer, fxVessel.material, 0, 0);  // glow pass
+					if (d.emulated >= 0) gsEmulation.Draw(fxVessel.commandBuffer, d.emulated, fxVessel.material);
+				}
 			}
-
-			Logging.Log("Commandbuffer populated.");
 		}
 
 		public void DestroyCommandBuffer()
@@ -345,6 +398,7 @@ namespace Firefly
 
 			CameraManager.Instance.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, fxVessel.commandBuffer);
 			fxVessel.commandBuffer.Dispose();
+			gsEmulation.Release();
 
 			fxVessel.commandBuffer = null;
 		}
@@ -765,6 +819,9 @@ namespace Firefly
 
 		public void LateUpdate()
 		{
+			// the emulated GS draws bake the envelope matrices: re-record every frame
+			if (isLoaded && gsEmulation.enabled) RecordCommandBuffer();
+
 			// Certain things only need to happen if we had a fixed update
 			if (Time.fixedTime != lastFixedTime && isLoaded)
 			{
