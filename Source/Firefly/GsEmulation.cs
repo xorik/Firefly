@@ -17,6 +17,11 @@ namespace Firefly
 		const int MainPass = 1;
 		const int BowshockPass = 2;
 
+		static readonly int PositionsId = Shader.PropertyToID("_FFPositions");
+		static readonly int NormalsId = Shader.PropertyToID("_FFNormals");
+		static readonly int UVsId = Shader.PropertyToID("_FFUVs");
+		static readonly int IndicesId = Shader.PropertyToID("_FFIndices");
+
 		class Entry
 		{
 			public Renderer renderer;
@@ -74,22 +79,38 @@ namespace Firefly
 			e.indices = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tris.Length, 4);
 			e.indices.SetData(tris);
 
-			e.props.SetBuffer("_FFPositions", e.positions);
-			e.props.SetBuffer("_FFNormals", e.normals);
-			e.props.SetBuffer("_FFUVs", e.uvs);
-			e.props.SetBuffer("_FFIndices", e.indices);
+			e.props.SetBuffer(PositionsId, e.positions);
+			e.props.SetBuffer(NormalsId, e.normals);
+			e.props.SetBuffer(UVsId, e.uvs);
+			e.props.SetBuffer(IndicesId, e.indices);
 
 			entries.Add(e);
 			return entries.Count - 1;
 		}
 
+		/// <summary>The matrix Draw bakes for this entry (the renderer's current transform); false if the entry or its renderer is gone</summary>
+		public bool TryGetMatrix(int index, out Matrix4x4 m)
+		{
+			m = Matrix4x4.identity;
+			if (index < 0 || index >= entries.Count) return false;
+			Entry e = entries[index];
+			if (e.renderer == null) return false;
+			m = e.renderer.localToWorldMatrix;
+			return true;
+		}
+
 		/// <summary>Adds the effect and bowshock draws of one envelope (matrix = the renderer's current transform)</summary>
 		public void Draw(CommandBuffer cb, int index, Material material)
+		{
+			if (TryGetMatrix(index, out Matrix4x4 m)) Draw(cb, index, material, m);
+		}
+
+		/// <summary>Adds the effect and bowshock draws of one envelope with a matrix from TryGetMatrix</summary>
+		public void Draw(CommandBuffer cb, int index, Material material, Matrix4x4 m)
 		{
 			if (index < 0 || index >= entries.Count) return;
 			Entry e = entries[index];
 			if (e.renderer == null) return;
-			Matrix4x4 m = e.renderer.localToWorldMatrix;
 			cb.DrawProcedural(m, material, MainPass, MeshTopology.Triangles, e.triangles * MainIndicesPerTri, 1, e.props);
 			cb.DrawProcedural(m, material, BowshockPass, MeshTopology.Triangles, e.triangles * BowshockIndicesPerTri, 1, e.props);
 		}

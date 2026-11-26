@@ -99,9 +99,35 @@ namespace Firefly
 			public BodyColors colors;
 			public float randomnessFactor;
 			public int emulated;  // index into gsEmulation, -1 = not emulated
+			public Color[] colorValues;  // resolved colors, same order as ColorKeys / ColorIds
 		}
 		readonly List<EnvelopeDraw> envelopeDraws = new List<EnvelopeDraw>();
 		readonly GsEmulation gsEmulation = new GsEmulation();
+
+		// shader property ids (the string overloads hash the name on every call)
+		static readonly int ModelScaleId = Shader.PropertyToID("_ModelScale");
+		static readonly int EnvelopeScaleFactorId = Shader.PropertyToID("_EnvelopeScaleFactor");
+		static readonly int RandomnessFactorId = Shader.PropertyToID("_RandomnessFactor");
+		static readonly string[] ColorKeys =
+		{
+			"glow", "glow_hot",
+			"trail_primary", "trail_secondary", "trail_tertiary", "trail_streak",
+			"wrap_layer", "wrap_streak",
+			"shockwave"
+		};
+		static readonly int[] ColorIds =
+		{
+			Shader.PropertyToID("_GlowColor"), Shader.PropertyToID("_HotGlowColor"),
+			Shader.PropertyToID("_PrimaryColor"), Shader.PropertyToID("_SecondaryColor"), Shader.PropertyToID("_TertiaryColor"), Shader.PropertyToID("_StreakColor"),
+			Shader.PropertyToID("_LayerColor"), Shader.PropertyToID("_LayerStreakColor"),
+			Shader.PropertyToID("_ShockwaveColor")
+		};
+
+		// what the command buffer was last recorded with, per envelopeDraws index (emulated mode re-records only on change)
+		const byte RecSkipped = 0, RecDrawn = 1, RecDrawnWithMatrix = 2;
+		byte[] recordedState = new byte[0];
+		Matrix4x4[] recordedMatrices = new Matrix4x4[0];
+		bool recordDirty = true;
 
 		public AtmoFxVessel fxVessel;
 		public bool isLoaded = false;
@@ -298,7 +324,7 @@ namespace Firefly
 
 			// No geometry shader stage (Metal): the shader's fallback subshader runs the GS in the vertex shader,
 			// drawn with DrawProcedural from mesh buffers. The draw matrices are baked into the command buffer,
-			// so it gets re-recorded every frame (RecordCommandBuffer from LateUpdate).
+			// so LateUpdate re-records it when an envelope moved (NeedsRecord / RecordCommandBuffer).
 			gsEmulation.Release();
 			gsEmulation.enabled = GsEmulation.IsEmulated(fxVessel.material);
 			Logging.Log(gsEmulation.enabled ? "Geometry shaders unavailable, using the vertex shader emulation" : "Using geometry shaders");
@@ -340,56 +366,127 @@ namespace Firefly
 				});
 			}
 
+			// resolve the colors once, the per-frame recording only reads these
+			for (int i = 0; i < envelopeDraws.Count; i++)
+			{
+				EnvelopeDraw d = envelopeDraws[i];
+				d.colorValues = new Color[ColorKeys.Length];
+				for (int k = 0; k < ColorKeys.Length; k++) d.colorValues[k] = d.colors[ColorKeys[k]];
+				envelopeDraws[i] = d;
+			}
+			recordedState = new byte[envelopeDraws.Count];
+			recordedMatrices = new Matrix4x4[envelopeDraws.Count];
+			recordDirty = true;
+
 			RecordCommandBuffer();
 
 			Logging.Log("Commandbuffer populated.");
 		}
 
+		static bool Same(Vector4 a, Vector4 b)
+		{
+			return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+		}
+
+		static bool Same(Color a, Color b)
+		{
+			return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+		}
+
 		/// <summary>
-		/// Records the draw commands of all envelopes into the command buffer
+		/// True if the recorded command buffer no longer matches the envelopes: new envelope set, a renderer was destroyed,
+		/// or an emulated envelope moved (Matrix4x4 ==, i.e. beyond Unity's 1e-5 vector epsilon)
+		/// </summary>
+		bool NeedsRecord()
+		{
+			if (recordDirty || recordedState.Length != envelopeDraws.Count) return true;
+
+			for (int i = 0; i < envelopeDraws.Count; i++)
+			{
+				EnvelopeDraw d = envelopeDraws[i];
+				if (d.envelope.renderer == null)
+				{
+					if (recordedState[i] != RecSkipped) return true;
+					continue;
+				}
+				if (d.emulated >= 0 && gsEmulation.TryGetMatrix(d.emulated, out Matrix4x4 m))
+				{
+					if (recordedState[i] != RecDrawnWithMatrix || recordedMatrices[i] != m) return true;
+				}
+				else if (recordedState[i] != RecDrawn) return true;
+			}
+			return false;
+		}
+
+		/// <summary>
+		/// Records the draw commands of all envelopes into the command buffer.
+		/// Global values equal to the ones the previous envelope set are not set again (same state at every draw).
 		/// </summary>
 		public void RecordCommandBuffer()
 		{
 			if (fxVessel == null || fxVessel.commandBuffer == null) return;
-			fxVessel.commandBuffer.Clear();
+			CommandBuffer cb = fxVessel.commandBuffer;
+			cb.Clear();
+
+			if (recordedState.Length != envelopeDraws.Count)
+			{
+				recordedState = new byte[envelopeDraws.Count];
+				recordedMatrices = new Matrix4x4[envelopeDraws.Count];
+			}
+
+			bool first = true;
+			Vector4 lastModelScale = Vector4.zero, lastScaleFactor = Vector4.zero, lastRandomness = Vector4.zero;
+			Color[] lastColors = null;
 
 			for (int i = 0; i < envelopeDraws.Count; i++)
 			{
 				EnvelopeDraw d = envelopeDraws[i];
 				FxEnvelopeModel envelope = d.envelope;
-				if (envelope.renderer == null) continue;
+				if (envelope.renderer == null)
+				{
+					recordedState[i] = RecSkipped;
+					continue;
+				}
 
 				// set model values
-				fxVessel.commandBuffer.SetGlobalVector("_ModelScale", envelope.modelScale);
-				fxVessel.commandBuffer.SetGlobalVector("_EnvelopeScaleFactor", envelope.envelopeScaleFactor);
-				fxVessel.commandBuffer.SetGlobalVector("_RandomnessFactor", Vector2.one * d.randomnessFactor);
+				Vector4 modelScale = envelope.modelScale;
+				Vector4 scaleFactor = envelope.envelopeScaleFactor;
+				Vector4 randomness = Vector2.one * d.randomnessFactor;
+				if (first || !Same(modelScale, lastModelScale)) cb.SetGlobalVector(ModelScaleId, modelScale);
+				if (first || !Same(scaleFactor, lastScaleFactor)) cb.SetGlobalVector(EnvelopeScaleFactorId, scaleFactor);
+				if (first || !Same(randomness, lastRandomness)) cb.SetGlobalVector(RandomnessFactorId, randomness);
+				lastModelScale = modelScale;
+				lastScaleFactor = scaleFactor;
+				lastRandomness = randomness;
 
 				// add commands to set the color properties
-				BodyColors colors = d.colors;
-				fxVessel.commandBuffer.SetGlobalColor("_GlowColor", colors["glow"]);
-				fxVessel.commandBuffer.SetGlobalColor("_HotGlowColor", colors["glow_hot"]);
-
-				fxVessel.commandBuffer.SetGlobalColor("_PrimaryColor", colors["trail_primary"]);
-				fxVessel.commandBuffer.SetGlobalColor("_SecondaryColor", colors["trail_secondary"]);
-				fxVessel.commandBuffer.SetGlobalColor("_TertiaryColor", colors["trail_tertiary"]);
-				fxVessel.commandBuffer.SetGlobalColor("_StreakColor", colors["trail_streak"]);
-
-				fxVessel.commandBuffer.SetGlobalColor("_LayerColor", colors["wrap_layer"]);
-				fxVessel.commandBuffer.SetGlobalColor("_LayerStreakColor", colors["wrap_streak"]);
-
-				fxVessel.commandBuffer.SetGlobalColor("_ShockwaveColor", colors["shockwave"]);
+				Color[] colors = d.colorValues;
+				for (int k = 0; k < colors.Length; k++)
+				{
+					if (first || !Same(colors[k], lastColors[k])) cb.SetGlobalColor(ColorIds[k], colors[k]);
+				}
+				lastColors = colors;
+				first = false;
 
 				// draw the mesh
 				if (!gsEmulation.enabled)
 				{
-					fxVessel.commandBuffer.DrawRenderer(envelope.renderer, fxVessel.material);
+					cb.DrawRenderer(envelope.renderer, fxVessel.material);
+					recordedState[i] = RecDrawn;
 				}
 				else
 				{
-					fxVessel.commandBuffer.DrawRenderer(envelope.renderer, fxVessel.material, 0, 0);  // glow pass
-					if (d.emulated >= 0) gsEmulation.Draw(fxVessel.commandBuffer, d.emulated, fxVessel.material);
+					cb.DrawRenderer(envelope.renderer, fxVessel.material, 0, 0);  // glow pass
+					if (d.emulated >= 0 && gsEmulation.TryGetMatrix(d.emulated, out Matrix4x4 m))
+					{
+						gsEmulation.Draw(cb, d.emulated, fxVessel.material, m);
+						recordedMatrices[i] = m;
+						recordedState[i] = RecDrawnWithMatrix;
+					}
+					else recordedState[i] = RecDrawn;
 				}
 			}
+			recordDirty = false;
 		}
 
 		public void DestroyCommandBuffer()
@@ -399,6 +496,7 @@ namespace Firefly
 			CameraManager.Instance.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, fxVessel.commandBuffer);
 			fxVessel.commandBuffer.Dispose();
 			gsEmulation.Release();
+			recordDirty = true;
 
 			fxVessel.commandBuffer = null;
 		}
@@ -819,8 +917,8 @@ namespace Firefly
 
 		public void LateUpdate()
 		{
-			// the emulated GS draws bake the envelope matrices: re-record every frame
-			if (isLoaded && gsEmulation.enabled) RecordCommandBuffer();
+			// the emulated GS draws bake the envelope matrices: re-record when an envelope moved or the set changed
+			if (isLoaded && gsEmulation.enabled && NeedsRecord()) RecordCommandBuffer();
 
 			// Certain things only need to happen if we had a fixed update
 			if (Time.fixedTime != lastFixedTime && isLoaded)
