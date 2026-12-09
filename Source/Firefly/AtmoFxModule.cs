@@ -78,8 +78,7 @@ namespace Firefly
 		// airstream depth: drawn by our own command buffer with only the vessel's part renderers (no scenery, no shadows, no depth prepass);
 		// the camera itself culls nothing (cullingMask 0) and is enabled only while the effects have strength
 		public CommandBuffer depthBuffer;
-		public int depthPartCount = -1;
-		public float depthBuiltAt = -1f;
+		public bool depthDirty = true;  // set by vessel events (EventManager) and CreateVesselFx; rebuilt while the effects are active
 		public int depthDraws = 0;
 
 		public Vector3[] vesselBounds = new Vector3[8];
@@ -130,11 +129,6 @@ namespace Firefly
 			Shader.PropertyToID("_ShockwaveColor")
 		};
 
-		// what the command buffer was last recorded with, per envelopeDraws index (emulated mode re-records only on change)
-		const byte RecSkipped = 0, RecDrawn = 1, RecDrawnWithMatrix = 2;
-		byte[] recordedState = new byte[0];
-		Matrix4x4[] recordedMatrices = new Matrix4x4[0];
-		bool recordDirty = true;
 
 		public AtmoFxVessel fxVessel;
 		public bool isLoaded = false;
@@ -309,6 +303,9 @@ namespace Firefly
 			UpdateFxEnvelopes();
 			fxVessel.material.SetTexture("_AirstreamTex", fxVessel.airstreamTexture);  // Set the airstream depth texture parameter
 
+			// vessel parts may have changed (load, part count change): rebuild the airstream depth draws on the next tick if the effects are active
+			fxVessel.depthDirty = true;
+
 			// populate the command buffer
 			PopulateCommandBuffer();
 
@@ -338,8 +335,8 @@ namespace Firefly
 			Logging.Log($"Envelope model count: {fxVessel.fxEnvelope.Count}. Can start populating the commandbuffer.");
 
 			// No geometry shader stage (Metal): the shader's fallback subshader runs the GS in the vertex shader,
-			// drawn with DrawProcedural from mesh buffers. The draw matrices are baked into the command buffer,
-			// so LateUpdate re-records it when an envelope moved (NeedsRecord / RecordCommandBuffer).
+			// drawn with DrawRenderer through a proxy renderer under each envelope (live matrix, like the GS path),
+			// so the buffer is recorded only on setup and at the effect start / end (UpdateAirstreamCamera).
 			gsEmulation.Release();
 			gsEmulation.enabled = GsEmulation.IsEmulated(fxVessel.material);
 			Logging.Log(gsEmulation.enabled ? "Geometry shaders unavailable, using the vertex shader emulation" : "Using geometry shaders");
@@ -381,7 +378,9 @@ namespace Firefly
 				});
 			}
 
-			// resolve the colors once, the per-frame recording only reads these
+			if (gsEmulation.enabled) gsEmulation.Commit();  // shared proxy mesh, once per setup
+
+			// resolve the colors once, the recording only reads these
 			for (int i = 0; i < envelopeDraws.Count; i++)
 			{
 				EnvelopeDraw d = envelopeDraws[i];
@@ -389,10 +388,6 @@ namespace Firefly
 				for (int k = 0; k < ColorKeys.Length; k++) d.colorValues[k] = d.colors[ColorKeys[k]];
 				envelopeDraws[i] = d;
 			}
-			recordedState = new byte[envelopeDraws.Count];
-			recordedMatrices = new Matrix4x4[envelopeDraws.Count];
-			recordDirty = true;
-
 			RecordCommandBuffer();
 
 			Logging.Log("Commandbuffer populated.");
@@ -409,31 +404,6 @@ namespace Firefly
 		}
 
 		/// <summary>
-		/// True if the recorded command buffer no longer matches the envelopes: new envelope set, a renderer was destroyed,
-		/// or an emulated envelope moved (Matrix4x4 ==, i.e. beyond Unity's 1e-5 vector epsilon)
-		/// </summary>
-		bool NeedsRecord()
-		{
-			if (recordDirty || recordedState.Length != envelopeDraws.Count) return true;
-
-			for (int i = 0; i < envelopeDraws.Count; i++)
-			{
-				EnvelopeDraw d = envelopeDraws[i];
-				if (d.envelope.renderer == null)
-				{
-					if (recordedState[i] != RecSkipped) return true;
-					continue;
-				}
-				if (d.emulated >= 0 && gsEmulation.TryGetMatrix(d.emulated, out Matrix4x4 m))
-				{
-					if (recordedState[i] != RecDrawnWithMatrix || recordedMatrices[i] != m) return true;
-				}
-				else if (recordedState[i] != RecDrawn) return true;
-			}
-			return false;
-		}
-
-		/// <summary>
 		/// Records the draw commands of all envelopes into the command buffer.
 		/// Global values equal to the ones the previous envelope set are not set again (same state at every draw).
 		/// </summary>
@@ -443,12 +413,6 @@ namespace Firefly
 			CommandBuffer cb = fxVessel.commandBuffer;
 			cb.Clear();
 
-			if (recordedState.Length != envelopeDraws.Count)
-			{
-				recordedState = new byte[envelopeDraws.Count];
-				recordedMatrices = new Matrix4x4[envelopeDraws.Count];
-			}
-
 			bool first = true;
 			Vector4 lastModelScale = Vector4.zero, lastScaleFactor = Vector4.zero, lastRandomness = Vector4.zero;
 			Color[] lastColors = null;
@@ -457,11 +421,7 @@ namespace Firefly
 			{
 				EnvelopeDraw d = envelopeDraws[i];
 				FxEnvelopeModel envelope = d.envelope;
-				if (envelope.renderer == null)
-				{
-					recordedState[i] = RecSkipped;
-					continue;
-				}
+				if (envelope.renderer == null) continue;
 
 				// set model values
 				Vector4 modelScale = envelope.modelScale;
@@ -487,21 +447,14 @@ namespace Firefly
 				if (!gsEmulation.enabled)
 				{
 					cb.DrawRenderer(envelope.renderer, fxVessel.material);
-					recordedState[i] = RecDrawn;
 				}
 				else
 				{
 					cb.DrawRenderer(envelope.renderer, fxVessel.material, 0, 0);  // glow pass
-					if (d.emulated >= 0 && gsEmulation.TryGetMatrix(d.emulated, out Matrix4x4 m))
-					{
-						gsEmulation.Draw(cb, d.emulated, fxVessel.material, m);
-						recordedMatrices[i] = m;
-						recordedState[i] = RecDrawnWithMatrix;
-					}
-					else recordedState[i] = RecDrawn;
+					// effect + bowshock passes only while the effects are active (they emit nothing below _EntryStrength 50)
+					if (d.emulated >= 0 && EffectActive) gsEmulation.Draw(cb, d.emulated, fxVessel.material);
 				}
 			}
-			recordDirty = false;
 		}
 
 		public void DestroyCommandBuffer()
@@ -511,7 +464,6 @@ namespace Firefly
 			CameraManager.Instance.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, fxVessel.commandBuffer);
 			fxVessel.commandBuffer.Dispose();
 			gsEmulation.Release();
-			recordDirty = true;
 
 			fxVessel.commandBuffer = null;
 		}
@@ -934,9 +886,6 @@ namespace Firefly
 
 		public void LateUpdate()
 		{
-			// the emulated GS draws bake the envelope matrices: re-record when an envelope moved or the set changed
-			if (isLoaded && gsEmulation.enabled && NeedsRecord()) RecordCommandBuffer();
-
 			// Certain things only need to happen if we had a fixed update
 			if (Time.fixedTime != lastFixedTime && isLoaded)
 			{
@@ -1038,20 +987,45 @@ namespace Firefly
 			}
 		}
 
-		float lastWantTime = -100f;
+		float lastEntryStrength;  // the _EntryStrength last set on the material (UpdateMaterialProperties)
+		const float ShaderMinEntryStrength = 50f;  // MainPass gs_geom emits nothing below this (BowshockPass: below 1000)
 		static Material depthMaterial;
 
+		/// <summary>True while the effects have strength: the airstream camera renders and the emulated passes are recorded</summary>
+		bool EffectActive => fxVessel != null && fxVessel.airstreamCamera != null && fxVessel.airstreamCamera.enabled;
+
 		/// <summary>
-		/// The airstream camera renders only while the effects have strength (plus 2 s hysteresis); its depth is the vessel's own renderers
+		/// Vessel renderers may have changed (EventManager: onVesselWasModified, onFairingsDeployed, onStageActivate).
+		/// Rebuilt at the next physics tick while the effects are active, else at their next start
+		/// </summary>
+		public void OnVesselRenderersChanged()
+		{
+			if (fxVessel != null) fxVessel.depthDirty = true;
+		}
+
+		/// <summary>
+		/// Called once per physics tick from LateUpdate after UpdateMaterialProperties (Firefly's own strength update).
+		/// Detects the start / end of the effect (strength crossing a threshold, value hysteresis) and acts only on those
+		/// transitions and on depthDirty; no timers, no walks otherwise
 		/// </summary>
 		void UpdateAirstreamCamera()
 		{
 			if (fxVessel == null || fxVessel.airstreamCamera == null) return;
-			bool want = OverridePhysics ? OverrideEffectStrength > 0f : lastStrength > 0.005f * (float)ModSettings.I["strength_base"];
-			if (want) lastWantTime = Time.time;
-			bool on = want || Time.time - lastWantTime < 2f;
-			if (on && (fxVessel.depthPartCount != vessel.parts.Count || Time.time - fxVessel.depthBuiltAt > 1f)) BuildDepthBuffer();
-			if (fxVessel.airstreamCamera.enabled != on) fxVessel.airstreamCamera.enabled = on;
+			bool active = fxVessel.airstreamCamera.enabled;
+			bool next;
+			if (OverridePhysics) next = OverrideEffectStrength > 0f;
+			else
+			{
+				// start above 0.5 % of strength_base, end below 0.25 %; never off while the shader can still draw
+				float threshold = (active ? 0.0025f : 0.005f) * (float)ModSettings.I["strength_base"];
+				next = lastStrength > threshold || lastEntryStrength >= ShaderMinEntryStrength;
+			}
+
+			if (next && (!active || fxVessel.depthDirty)) BuildDepthBuffer();  // effect start, or vessel renderers changed while active
+			if (next == active) return;
+
+			fxVessel.airstreamCamera.enabled = next;
+			if (gsEmulation.enabled) RecordCommandBuffer();  // add / drop the emulated effect + bowshock draws
 		}
 
 		void BuildDepthBuffer()
@@ -1067,6 +1041,7 @@ namespace Firefly
 			int draws = 0;
 			for (int i = 0; i < vessel.parts.Count; i++)
 			{
+				vessel.parts[i].ResetModelRenderersCache();  // jettisoned shrouds / deployed fairings leave the part hierarchy
 				List<Renderer> rs = vessel.parts[i].FindModelRenderersCached();
 				for (int j = 0; j < rs.Count; j++)
 				{
@@ -1079,8 +1054,7 @@ namespace Firefly
 					for (int s = 0; s < m.subMeshCount; s++) { cb.DrawRenderer(r, depthMaterial, s, 0); draws++; }
 				}
 			}
-			fxVessel.depthPartCount = vessel.parts.Count;
-			fxVessel.depthBuiltAt = Time.time;
+			fxVessel.depthDirty = false;
 			if (fxVessel.depthDraws != draws) Logging.Log("Airstream depth: " + draws + " draws for " + vessel.parts.Count + " parts");
 			fxVessel.depthDraws = draws;
 		}
@@ -1107,6 +1081,7 @@ namespace Firefly
 			// update the material with dynamic properties
 			fxVessel.material.SetVector("_Velocity", OverridePhysics ? OverrideEntryDirection : GetEntryVelocity());
 			fxVessel.material.SetFloat("_EntryStrength", entryStrength);
+			lastEntryStrength = entryStrength;
 			fxVessel.material.SetMatrix("_AirstreamVP", VP);
 
 			fxVessel.material.SetInt("_Hdr", CameraManager.Instance.ActualHdrState ? 1 : 0);
@@ -1142,6 +1117,7 @@ namespace Firefly
 				List<Renderer> renderers = vsl.parts[i].FindModelRenderersCached();
 				for (int r = 0; r < renderers.Count; r++)
 				{
+					if (renderers[r] == null || Utils.CheckLayerModel(renderers[r].transform)) continue;  // layer 1 (incl. GS emulation proxies) first: `.mesh` below would clone their mesh
 					if (!renderers[r].gameObject.activeInHierarchy) continue;
 
 					// try getting the mesh filter

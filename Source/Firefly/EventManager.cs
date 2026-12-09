@@ -12,6 +12,11 @@ namespace Firefly
 			GameEvents.onVesselPartCountChanged.Add(OnVesselPartCountChanged);
 			GameEvents.onVesselSOIChanged.Add(OnVesselSOIChanged);
 			GameEvents.OnGameSettingsApplied.Add(OnGameSettingsApplied);
+
+			// airstream depth draws (vessel renderers) are rebuilt only on these, see AtmoFxModule.OnVesselRenderersChanged
+			GameEvents.onVesselWasModified.Add(OnVesselWasModified);
+			GameEvents.onFairingsDeployed.Add(OnFairingsDeployed);
+			GameEvents.onStageActivate.Add(OnStageActivate);
 		}
 
 		public void OnDestroy()
@@ -19,6 +24,29 @@ namespace Firefly
 			GameEvents.onVesselPartCountChanged.Remove(OnVesselPartCountChanged);
 			GameEvents.onVesselSOIChanged.Remove(OnVesselSOIChanged);
 			GameEvents.OnGameSettingsApplied.Remove(OnGameSettingsApplied);
+			GameEvents.onVesselWasModified.Remove(OnVesselWasModified);
+			GameEvents.onFairingsDeployed.Remove(OnFairingsDeployed);
+			GameEvents.onStageActivate.Remove(OnStageActivate);
+		}
+
+		/// <summary>Vessel structure changed (docking, decoupling, part switch, ...): mark the airstream depth draws stale</summary>
+		void OnVesselWasModified(Vessel vessel)
+		{
+			if (vessel == null || !vessel.loaded) return;
+			vessel.FindVesselModuleImplementing<AtmoFxModule>()?.OnVesselRenderersChanged();
+		}
+
+		/// <summary>Fairing panels left the part: mark the airstream depth draws stale</summary>
+		void OnFairingsDeployed(Part part)
+		{
+			if (part == null || part.vessel == null) return;
+			OnVesselWasModified(part.vessel);
+		}
+
+		/// <summary>Staging (fires before the stage's parts activate, e.g. ModuleJettison shrouds): mark stale, rebuilt on the next physics tick</summary>
+		void OnStageActivate(int stage)
+		{
+			OnVesselWasModified(FlightGlobals.ActiveVessel);
 		}
 
 		/// <summary>
