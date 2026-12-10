@@ -214,11 +214,12 @@ namespace Firefly
 			// check if the vessel is actually loaded, and if it has any parts
 			if (vessel == null || (!vessel.loaded) || vessel.parts.Count < 1 )
 			{
-				if (vessel != null) DropPartialFx();
 				Logging.Log("Invalid vessel");
+				if (vessel == null) return;
+				DropPartialFx();
 				Logging.Log($"loaded: {vessel.loaded}");
 				Logging.Log($"partcount: {vessel.parts.Count}");
-				Logging.Log($"atmo: {vessel.mainBody.atmosphere}");
+				Logging.Log($"atmo: {(vessel.mainBody != null ? vessel.mainBody.atmosphere.ToString() : "no body")}");
 				return;
 			}
 
