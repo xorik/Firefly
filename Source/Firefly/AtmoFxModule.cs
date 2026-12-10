@@ -209,11 +209,12 @@ namespace Firefly
 		/// </summary>
 		public void CreateVesselFx()
 		{
-			if (!GUI.WindowManager.Instance.fireflyWindow.tgl_EffectToggle) return;
+			if (!GUI.WindowManager.Instance.fireflyWindow.tgl_EffectToggle) { DropPartialFx(); return; }
 
 			// check if the vessel is actually loaded, and if it has any parts
 			if (vessel == null || (!vessel.loaded) || vessel.parts.Count < 1 )
 			{
+				if (vessel != null) DropPartialFx();
 				Logging.Log("Invalid vessel");
 				Logging.Log($"loaded: {vessel.loaded}");
 				Logging.Log($"partcount: {vessel.parts.Count}");
@@ -227,6 +228,14 @@ namespace Firefly
 			if (!vessel.mainBody.atmosphere)
 			{
 				Logging.Log("MainBody does not have an atmosphere");
+				DropPartialFx();
+				return;
+			}
+
+			// above the atmosphere (e.g. the reload after staging / docking in orbit): LateUpdate would unload it on the same frame
+			if (vessel.altitude > vessel.mainBody.atmosphereDepth && !OverridePhysics)
+			{
+				DropPartialFx();
 				return;
 			}
 
@@ -781,6 +790,18 @@ namespace Firefly
 		}
 
 		/// <summary>
+		/// A part-count reload (RemoveVesselFx(true)) keeps fxVessel with its airstream camera (still enabled if the effects were active)
+		/// and clears isLoaded, so neither UpdateAirstreamCamera nor the atmosphere-exit check in LateUpdate reach it.
+		/// Called where the reload does not happen: destroys the camera, its depth pass and the rest
+		/// </summary>
+		void DropPartialFx()
+		{
+			if (isLoaded || fxVessel == null) return;
+			Logging.Log("Effects not reloaded, dropping the kept airstream camera");
+			RemoveVesselFx(false, true);
+		}
+
+		/// <summary>
 		/// Unloads the vessel, removing instances and other things like that
 		/// </summary>
 		public void RemoveVesselFx(bool onlyEnvelopes = false, bool force = false)
@@ -861,7 +882,7 @@ namespace Firefly
 		{
 			base.OnUnloadVessel();
 
-			RemoveVesselFx(false);
+			RemoveVesselFx(false, true);  // also the part-count reload state (isLoaded false, camera kept), see DropPartialFx
 		}
 
 		public void OnDestroy()
@@ -903,9 +924,10 @@ namespace Firefly
 			}
 
 			// Check if the ship goes outside of the atmosphere, unload the effects if so
-			if (vessel.altitude > vessel.mainBody.atmosphereDepth && isLoaded && !OverridePhysics)
+			// (also a part-count reload state: isLoaded false but fxVessel and its airstream camera kept, see DropPartialFx)
+			if (vessel.altitude > vessel.mainBody.atmosphereDepth && (isLoaded || fxVessel != null) && !OverridePhysics)
 			{
-				RemoveVesselFx(false);
+				RemoveVesselFx(false, true);
 			}
 
 			// Check if the vessel is not marked for reloading and if it's entering the atmosphere
