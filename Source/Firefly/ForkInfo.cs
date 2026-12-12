@@ -1,6 +1,7 @@
 using System.Reflection;
 
-[assembly: AssemblyInformationalVersion("1.0.6+retooled-sharedmesh")]
+[assembly: AssemblyInformationalVersion(Firefly.ForkInfo.Version)]
+[assembly: AssemblyFileVersion("1.0.6.1")]
 
 namespace Firefly
 {
@@ -11,6 +12,8 @@ namespace Firefly
 	public static class ForkInfo
 	{
 		public const string Fork = "retooled-prs";
+		/// <summary>Fork build version: upstream version + "+xk.N" (N = our build number on this upstream version).</summary>
+		public const string Version = "1.0.6+xk.1";
 		/// <summary>CalculateVesselBounds reads MeshFilter.sharedMesh (no per-renderer mesh copies).</summary>
 		public const bool SharedMeshBounds = true;
 	}
