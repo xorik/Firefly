@@ -897,14 +897,14 @@ namespace Firefly
 					if (!isSkinnedRenderer)  // if it's a normal model, check if it has a filter and a mesh
 					{
 						if (!hasFilter) continue;
-						if (meshFilter.mesh == null) continue;
+						if (meshFilter.sharedMesh == null) continue;
 					}
 
 					// check if the mesh is legal
 					if (Utils.CheckLayerModel(renderers[r].transform)) continue;
 
 					// get the corners of the mesh
-					Bounds modelBounds = isSkinnedRenderer ? skinnedModel.localBounds : meshFilter.mesh.bounds;
+					Bounds modelBounds = isSkinnedRenderer ? skinnedModel.localBounds : meshFilter.sharedMesh.bounds;
 					Vector3[] corners = Utils.GetBoundCorners(modelBounds);
 
 					// create the transformation matrix
