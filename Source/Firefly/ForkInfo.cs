@@ -9,7 +9,7 @@ namespace Firefly
 	/// Marker for tools (e.g. the KSPMemFix Firefly adapter): this build is a fork that already contains the listed fixes,
 	/// so an adapter patching vanilla Firefly must skip it. Checked by reflection: Firefly.ForkInfo.SharedMeshBounds == true.
 	/// </summary>
-	public static class ForkInfo
+	public static partial class ForkInfo
 	{
 		public const string Fork = "retooled-prs";
 		/// <summary>Fork build version: upstream version + "+xk.N" (N = our build number on this upstream version).</summary>
