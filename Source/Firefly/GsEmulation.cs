@@ -140,9 +140,12 @@ namespace Firefly
 			bool baked = false;
 			if (renderer is SkinnedMeshRenderer smr)
 			{
-				// current pose, relative to the renderer transform (without scale, matching localToWorldMatrix below)
+				// current pose in the renderer's local (unscaled) space (useScale: true), so that the proxy's full localToWorld
+				// (which contains the scale) puts it back where the skinned mesh is drawn. BakeMesh(mesh) alone
+				// bakes in world-scale units: drawn with a scaled transform (e.g. lossyScale 125 on some part models) the effect
+				// geometry lands scale-times too far from the part -> long trail streaks far from the vessel (screenshot62).
 				mesh = new Mesh();
-				smr.BakeMesh(mesh);
+				smr.BakeMesh(mesh, true);
 				baked = true;
 			}
 			else if (renderer.TryGetComponent(out MeshFilter mf)) mesh = mf.sharedMesh;

@@ -16,5 +16,7 @@ namespace Firefly
 		public const string Version = "1.0.6+xk.2";
 		/// <summary>CalculateVesselBounds reads MeshFilter.sharedMesh (no per-renderer mesh copies).</summary>
 		public const bool SharedMeshBounds = true;
+		/// <summary>GS emulation bakes skinned meshes with useScale (effects of scaled skinned parts stay on the part).</summary>
+		public const bool SkinnedBakeScale = true;
 	}
 }
