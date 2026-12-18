@@ -75,6 +75,13 @@ namespace Firefly
 		public Camera airstreamCamera;
 		public RenderTexture airstreamTexture;
 
+		// airstream depth: drawn by our own command buffer with only the vessel's part renderers (no scenery, no shadows, no depth prepass);
+		// the camera itself culls nothing (cullingMask 0) and is enabled only while the effects have strength
+		public CommandBuffer depthBuffer;
+		public int depthPartCount = -1;
+		public float depthBuiltAt = -1f;
+		public int depthDraws = 0;
+
 		public Vector3[] vesselBounds = new Vector3[8];
 		public Vector3 vesselBoundCenter;
 		public Vector3 vesselBoundExtents;
@@ -218,7 +225,15 @@ namespace Firefly
 
 				fxVessel.airstreamCamera.orthographic = true;
 				fxVessel.airstreamCamera.clearFlags = CameraClearFlags.SolidColor;
-				fxVessel.airstreamCamera.cullingMask = (1 << 0);  // Only render layer 0, which is for the spacecraft
+				fxVessel.airstreamCamera.cullingMask = 0;  // nothing culled: the vessel depth comes from depthBuffer (vessel part renderers only)
+				fxVessel.airstreamCamera.renderingPath = RenderingPath.Forward;
+				fxVessel.airstreamCamera.depthTextureMode = DepthTextureMode.None;
+				fxVessel.airstreamCamera.useOcclusionCulling = false;
+				fxVessel.airstreamCamera.allowHDR = false;
+				fxVessel.airstreamCamera.allowMSAA = false;
+				fxVessel.airstreamCamera.enabled = false;  // switched on by UpdateAirstreamCamera while the effects have strength
+				fxVessel.depthBuffer = new CommandBuffer { name = "Firefly Airstream Depth" };
+				fxVessel.airstreamCamera.AddCommandBuffer(CameraEvent.BeforeForwardOpaque, fxVessel.depthBuffer);
 
 				// create rendertexture
 				fxVessel.airstreamTexture = new RenderTexture(512, 512, 1, RenderTextureFormat.Depth);
@@ -658,6 +673,8 @@ namespace Firefly
 			{
 				// destroy the misc stuff
 				if (fxVessel.material != null) Destroy(fxVessel.material);
+				if (fxVessel.airstreamCamera != null && fxVessel.depthBuffer != null) fxVessel.airstreamCamera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, fxVessel.depthBuffer);
+				if (fxVessel.depthBuffer != null) { fxVessel.depthBuffer.Release(); fxVessel.depthBuffer = null; }
 				if (fxVessel.airstreamCamera != null) Destroy(fxVessel.airstreamCamera.gameObject);
 				if (fxVessel.airstreamTexture != null) Destroy(fxVessel.airstreamTexture);
 
@@ -742,6 +759,7 @@ namespace Firefly
 				fxVessel.airstreamCamera.transform.LookAt(vessel.transform.TransformPoint(fxVessel.vesselBoundCenter));
 
 				UpdateMaterialProperties();
+				UpdateAirstreamCamera();
 			}
 
 			// Check if the ship goes outside of the atmosphere, unload the effects if so
@@ -827,6 +845,53 @@ namespace Firefly
 					PopulateCommandBuffer();
 				}
 			}
+		}
+
+		float lastWantTime = -100f;
+		static Material depthMaterial;
+
+		/// <summary>
+		/// The airstream camera renders only while the effects have strength (plus 2 s hysteresis); its depth is the vessel's own renderers
+		/// </summary>
+		void UpdateAirstreamCamera()
+		{
+			if (fxVessel == null || fxVessel.airstreamCamera == null) return;
+			bool want = OverridePhysics ? OverrideEffectStrength > 0f : lastStrength > 0.005f * (float)ModSettings.I["strength_base"];
+			if (want) lastWantTime = Time.time;
+			bool on = want || Time.time - lastWantTime < 2f;
+			if (on && (fxVessel.depthPartCount != vessel.parts.Count || Time.time - fxVessel.depthBuiltAt > 1f)) BuildDepthBuffer();
+			if (fxVessel.airstreamCamera.enabled != on) fxVessel.airstreamCamera.enabled = on;
+		}
+
+		void BuildDepthBuffer()
+		{
+			if (depthMaterial == null)
+			{
+				Shader sh = Shader.Find("KSP/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Hidden/Internal-Colored");
+				depthMaterial = new Material(sh) { name = "Firefly airstream depth" };
+				if (depthMaterial.HasProperty("_Color")) depthMaterial.SetColor("_Color", Color.white);
+			}
+			CommandBuffer cb = fxVessel.depthBuffer;
+			cb.Clear();
+			int draws = 0;
+			for (int i = 0; i < vessel.parts.Count; i++)
+			{
+				List<Renderer> rs = vessel.parts[i].FindModelRenderersCached();
+				for (int j = 0; j < rs.Count; j++)
+				{
+					Renderer r = rs[j];
+					if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || r.gameObject.layer != 0) continue;
+					Mesh m = null;
+					if (r is SkinnedMeshRenderer smr) m = smr.sharedMesh;
+					else if (r is MeshRenderer) { MeshFilter mf = r.GetComponent<MeshFilter>(); if (mf != null) m = mf.sharedMesh; }
+					if (m == null) continue;
+					for (int s = 0; s < m.subMeshCount; s++) { cb.DrawRenderer(r, depthMaterial, s, 0); draws++; }
+				}
+			}
+			fxVessel.depthPartCount = vessel.parts.Count;
+			fxVessel.depthBuiltAt = Time.time;
+			if (fxVessel.depthDraws != draws) Logging.Log("Airstream depth: " + draws + " draws for " + vessel.parts.Count + " parts");
+			fxVessel.depthDraws = draws;
 		}
 
 		/// <summary>
